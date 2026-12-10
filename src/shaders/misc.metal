@@ -28,6 +28,29 @@ kernel void copy_rows(device const half4* A [[buffer(0)]], device half4* B [[buf
 kernel void pick_row(device const half4* A [[buffer(0)]], device half4* B [[buffer(1)]], constant RowP& p [[buffer(2)]], uint i [[thread_position_in_grid]]) { B[i] = A[p.a * p.I / 4 + i]; }
 kernel void advance(device State& st [[buffer(0)]], constant RowP& p [[buffer(1)]], uint i [[thread_position_in_grid]]) { st.pos += p.a; }
 
+// ---- drafter-only pieces -----------------------------------------------------------------------------------------------
+// Two-tap grouped dynamic convolution over the block. side 0: X -> Y; side 1 (a=1): H += scale * conv(X).
+kernel void conv(device const half4* X [[buffer(0)]], device const half* D [[buffer(1)]], device const bfloat4* B [[buffer(2)]], device half4* Y [[buffer(3)]],
+                 constant RowP& p [[buffer(4)]], uint2 g [[thread_position_in_grid]]) {
+    const uint n = p.I / 4, m = g.y, i = g.x, grp = i / 4; device const half* d = D + m * 768 + p.a * 384; device const bfloat4* b = B + p.a * 2 * n;
+    float4 y = (float4(b[i]) + float(d[grp])) * float4(X[m * n + i]);
+    if (m > 0) y += (float4(b[n + i]) + float(d[192 + grp])) * float4(X[(m - 1) * n + i]);
+    if (p.a) Y[m * n + i] = half4(float4(Y[m * n + i]) + y * p.scale); else Y[m * n + i] = half4(y);
+}
+// Raw q|k|v rows -> q/k RMSNorm + RoPE; queries to Q, keys/values into the cache. One simdgroup per (row, head).
+kernel void qk_norm_rope(device const half4* Y [[buffer(0)]], device const bfloat4* qn [[buffer(1)]], device const bfloat4* kn [[buffer(2)]], device half4* Q [[buffer(3)]],
+                         device half4* KC [[buffer(4)]], device half4* VC [[buffer(5)]], device const float2* rope [[buffer(6)]], device const State& st [[buffer(7)]],
+                         constant RowP& p [[buffer(8)]], uint2 tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+    const uint H = tg.x + p.a, m = tg.y, pos = st.pos + m; float4 v = float4(Y[m * 2048 + H * 32 + lane]);
+    if (H < 56) {
+        v *= rsqrt(simd_sum(dot(v, v)) / 128 + 1e-5f) * float4(H < 48 ? qn[lane] : kn[lane]);
+        const float4 o = simd_shuffle_xor(v, ushort(16)); device const float2* r = rope + pos * 64 + (lane & 15) * 4;
+        const float4 c = float4(r[0].x, r[1].x, r[2].x, r[3].x), s = float4(r[0].y, r[1].y, r[2].y, r[3].y);
+        v = lane < 16 ? v * c - o * s : v * c + o * s;
+    }
+    if (H < 48) Q[(m * 48 + H) * 32 + lane] = half4(v); else if (H < 56) KC[((H - 48) * p.b + pos) * 32 + lane] = half4(v); else VC[((H - 56) * p.b + pos) * 32 + lane] = half4(v);
+}
+
 // ---- exact top-k + rescoring -------------------------------------------------------------------------------------------
 // Every top-k token lives in one of the k tiles with the largest maxima, so we bisect twice: over tile maxima, then over the
 // surviving tiles' logits. Ties at the cutoff can leave more than k survivors, so survivors are ranked by (logit, token id) and
@@ -98,6 +121,23 @@ static inline uint sample(float logit, uint tok, bool valid, constant SampleP& s
     return simd_min(g == best && tok == bt ? lane : 99u);
 }
 
+// hidden_projection(x) for the candidate selector: one thread per (position, rank).
+kernel void sel_proj(device const half4* X [[buffer(0)]], device const bfloat4* P [[buffer(1)]], device float* G [[buffer(2)]], uint2 g [[thread_position_in_grid]]) {
+    float s = 0; for (uint i = 0; i < 768; i++) s += dot(float4(X[g.y * 768 + i]), float4(P[g.x * 768 + i])); G[g.y * 256 + g.x] = s;
+}
+// Walk the block left to right: score = unary logit + <pred[prev] * gate, succ[cand]>.
+kernel void sel_walk(device const Cand* C [[buffer(0)]], device const float4* G [[buffer(1)]], device const bfloat4* pred [[buffer(2)]], device const bfloat4* succ [[buffer(3)]],
+                     device State& st [[buffer(4)]], constant SampleP& sp [[buffer(5)]], uint lane [[thread_index_in_simdgroup]]) {
+    uint prev = st.tokens[0]; const uint pos = st.pos;
+    for (int i = 1; i < BLOCK; i++) {
+        const float4 g0 = float4(pred[ulong(prev) * 64 + lane]) * G[i * 64 + lane], g1 = float4(pred[ulong(prev) * 64 + 32 + lane]) * G[i * 64 + 32 + lane]; float score = 0; uint tok = 0;
+        for (uint c = 0; c < 16; c++) {
+            const Cand cc = C[i * NCAND + c]; const float e = simd_sum(dot(g0, float4(succ[ulong(cc.tok) * 64 + lane])) + dot(g1, float4(succ[ulong(cc.tok) * 64 + 32 + lane])));
+            if (lane == c) { score = cc.logit + e; tok = cc.tok; }
+        }
+        const uint w = sample(score, tok, lane < 16, sp, pos + i, lane); prev = simd_shuffle(tok, ushort(w)); if (lane == 0) st.tokens[i] = prev;
+    }
+}
 // Sample every row from the target, accept the longest matching draft prefix, advance the state. p.a = rows (1 or BLOCK).
 kernel void verify(device const Cand* C [[buffer(0)]], device State& st [[buffer(1)]], device Record* ring [[buffer(2)]], constant SampleP& sp [[buffer(3)]], constant RowP& p [[buffer(4)]],
                    uint lane [[thread_index_in_simdgroup]]) {

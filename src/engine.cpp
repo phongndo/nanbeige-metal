@@ -19,7 +19,7 @@ extern "C" const char nb_metallib[], nb_metallib_end[];
 
 enum { OUT_PLAIN, OUT_QKV, OUT_QKV_RAW, OUT_SWIGLU, OUT_RESID, OUT_HEAD };
 static constexpr uint32_t MAX_ROWS = 512, NSPLIT = 10, VSPLIT = 5;
-static constexpr float H_EPS = NORM_EPS * H_SCALE * H_SCALE;
+static constexpr float H_EPS = NORM_EPS * H_SCALE * H_SCALE, DH_EPS = NORM_EPS * DH_SCALE * DH_SCALE;
 static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 static void check(bool ok, const std::string& m) { if (!ok) throw std::runtime_error(m); }
 
@@ -69,21 +69,22 @@ Engine::Engine(const std::string& path, uint32_t ctx) {
         if (m.bits == 4) m.Z = at(n + ".Z"); m.tiles = m.O / (8 * m.R); return m; };
     auto layer = [&](const std::string& p) { return Layer{mat(p + ".qkv"), mat(p + ".o"), mat(p + ".gu"), mat(p + ".down"), at(p + ".n1"), at(p + ".n2")}; };
     for (uint32_t l = 0; l < cfg.layers; l++) tl.push_back(layer("t" + std::to_string(l)));
-    head = mat("head"); for (const char* n : {"norm", "embed", "head16"}) off[n] = at(n);
+    for (uint32_t l = 0; l < cfg.draft_layers; l++) { const std::string p = "d" + std::to_string(l); dl.push_back({layer(p), mat(p + ".attention_conv.proj"), mat(p + ".mlp_conv.proj"), at(p + ".attention_conv.base"), at(p + ".mlp_conv.base"), at(p + ".qnorm"), at(p + ".knorm")}); }
+    head = mat("head"); fc = mat("d.fc"); for (const char* n : {"norm", "embed", "head16", "d.hidden_norm", "d.norm", "d.pred", "d.succ", "d.hproj"}) off[n] = at(n);
 
     cap = (ctx + CTX_ALIGN - 1) / CTX_ALIGN * CTX_ALIGN + CTX_ALIGN; const uint32_t H = cfg.hidden, R = MAX_ROWS; const size_t h2 = 2;
     kv_layer_bytes = (size_t)cfg.n_kv * cap * 128 * h2 * 2;
-    kv = alloc(kv_layer_bytes * cfg.layers * cfg.loops);
+    kv = alloc(kv_layer_bytes * cfg.layers * cfg.loops); dkv = alloc(kv_layer_bytes * cfg.draft_layers);
     rope = alloc((size_t)(cap + 16) * 64 * 8); auto* r = (float*)rope->contents();
     for (uint32_t p = 0; p < cap + 16; p++) for (int i = 0; i < 64; i++) { const double a = p * std::pow(cfg.rope_theta, -2.0 * i / 128); r[(p * 64 + i) * 2] = (float)std::cos(a); r[(p * 64 + i) * 2 + 1] = (float)std::sin(a); }
     state = alloc(sizeof(State)); ring = alloc(sizeof(Record) * RING); toks = alloc(4 * (R + 16)); memset(state->contents(), 0, sizeof(State));
     h = alloc(R * H * h2); ss = alloc(R * SS_SLOTS * 4); ss2 = alloc(R * SS_SLOTS * 4); q = alloc((size_t)R * 8192 * h2); att = alloc((size_t)std::max(R, VSPLIT * BLOCK) * 6144 * h2); mz = alloc(VSPLIT * BLOCK * 48 * 4);
     const size_t sc_rows = std::max<size_t>((size_t)cap * 48 * 32, std::min<size_t>(32u << 20, (size_t)cap * 48 * R)); sc = alloc(sc_rows * 2); smax = alloc(sc_rows / 32 * 4);
     o = alloc((size_t)R * 6144 * h2); z = alloc((size_t)R * cfg.ffn * h2); x = alloc(R * H * h2); logits = alloc((size_t)BLOCK * cfg.vocab * h2); tmax = alloc((size_t)BLOCK * head.tiles * 4); cands = alloc(sizeof(Cand) * BLOCK * NCAND);
-    dh = alloc(R * H * h2); dx = alloc(R * H * h2); dump = nullptr;
+    taps = alloc((size_t)R * H * 5 * h2); dh = alloc(R * H * h2); dx = alloc(R * H * h2); dy = alloc((size_t)R * 8192 * h2); dyn = alloc(BLOCK * 768 * h2); dp = alloc(BLOCK * H * h2); gate = alloc(BLOCK * 256 * 4); dump = nullptr;
     rset->commit(); rset->requestResidency(); queue->addResidencySet(rset); pool->release();
     // Compile the pipelines and fault in the weights now, not during the first prompt.
-    const uint32_t warm[33] = {}; const SampleP s{0, 1, 0, 0}; for (uint32_t n : {33u, 1u}) prefill(std::span(warm, n), 0, s); for (Mode m : {Mode::Plain, Mode::Padded}) generate(m, 1, s, [](auto) { return false; });
+    const uint32_t warm[33] = {}; const SampleP s{0, 1, 0, 0}; for (uint32_t n : {33u, 1u}) prefill(std::span(warm, n), 0, s); for (Mode m : {Mode::Plain, Mode::Spec}) generate(m, 1, s, [](auto) { return false; });
     memset(state->contents(), 0, sizeof(State));
 }
 Engine::~Engine() { queue->release(); }
@@ -113,7 +114,7 @@ void Engine::attention(Enc& e, uint32_t rows, MTL::Buffer* kvb, size_t kvoff, bo
 
 // Runs `rows` tokens (already embedded in h/ss) through all loops. KV is written at state.pos.
 void Engine::target(Enc& e, uint32_t rows, uint32_t upper, bool dump_h) {
-    MTL::Buffer* s = ss;
+    MTL::Buffer* s = ss; uint32_t tap = 0;
     for (uint32_t il = 0; il < cfg.layers * cfg.loops; il++) {
         const Layer& L = tl[il % cfg.layers]; const size_t kvo = kv_layer_bytes * il;
         e.barrier(); mm(e, L.qkv, rows, 1, OUT_QKV, h, q, s, L.n1, nullptr, kv, kvo);
@@ -122,6 +123,7 @@ void Engine::target(Enc& e, uint32_t rows, uint32_t upper, bool dump_h) {
         e.barrier(); mm(e, L.gu, rows, 1, OUT_SWIGLU, h, z, s, L.n2, nullptr, nullptr, 0);
         e.barrier(); mm(e, L.down, rows, 0, OUT_RESID, z, h, nullptr, 0, ss, nullptr, 0);
         auto copy = [&](MTL::Buffer* dst, size_t doff, uint32_t stride, uint32_t col) { e.pipe(pso("copy_rows")); e.buf(0, h); e.buf(1, dst, doff); e.arg(2, RowP{rows, cfg.hidden, stride, col, 1}); e.threads(cfg.hidden / 4, rows, 32); };
+        if (tap < cfg.taps.size() && cfg.taps[tap] == il) { e.barrier(); copy(taps, 0, cfg.hidden * 5, cfg.hidden * tap++); }
         if (dump_h) { e.barrier(); copy(dump, (size_t)il * MAX_ROWS * cfg.hidden * 2, cfg.hidden, 0); }
         if ((il + 1) % cfg.layers == 0 && il + 1 < cfg.layers * cfg.loops) {   // the final norm is also applied between loops
             e.barrier(); e.pipe(pso("norm_rows")); e.buf(0, h); e.buf(1, model, off["norm"]); e.buf(2, h); e.buf(3, ss); e.arg(4, RowP{rows, cfg.hidden, 1, 0, H_SCALE, H_EPS}); e.tgm(0, 16); e.groups(rows, 1, 1, 128);
@@ -137,6 +139,38 @@ void Engine::head_topk(Enc& e, uint32_t rows, MTL::Buffer* hidden, size_t norm, 
     e.tgm(0, std::max<size_t>(head.tiles, 4096) * 2); e.tgm(1, 32); e.tgm(2, 16); e.tgm(3, 512); e.tgm(4, NCAND * 4); e.tgm(5, 512); e.tgm(6, 512); e.groups(rows, 1, 1, 128);
 }
 
+// Project captured target states into the drafter's KV cache at state.pos.
+void Engine::draft_context(Enc& e, uint32_t rows) {
+    e.barrier(); mm(e, fc, rows, 0, OUT_PLAIN, taps, dh, nullptr, 0, nullptr, nullptr, 0);
+    e.barrier(); e.pipe(pso("norm_rows")); e.buf(0, dh); e.buf(1, model, off["d.hidden_norm"]); e.buf(2, dx); e.buf(3, ss2); e.arg(4, RowP{rows, cfg.hidden, 0, 0, 1, H_EPS}); e.tgm(0, 16); e.groups(rows, 1, 1, 128);
+    for (uint32_t l = 0; l < cfg.draft_layers; l++) {
+        const auto& L = dl[l]; e.barrier(); mm(e, L.qkv, rows, 0, OUT_QKV_RAW, dx, dy, nullptr, 0, nullptr, nullptr, 0, 192, 64);
+        e.barrier(); e.pipe(pso("qk_norm_rope")); e.buf(0, dy); e.buf(1, model, L.qn); e.buf(2, model, L.kn); e.buf(3, q); e.buf(4, dkv, kv_layer_bytes * l); e.buf(5, dkv, kv_layer_bytes * l + kv_layer_bytes / 2); e.buf(6, rope); e.buf(7, state); e.arg(8, RowP{rows, 0, 48, cap, 1}); e.groups(16, rows, 1, 32);
+    }
+}
+
+// One denoising pass over [anchor, mask x 7], then the candidate selector. Leaves drafts in state.tokens[1..7].
+void Engine::draft_block(Enc& e, const SampleP& s) {
+    const uint32_t B = BLOCK, H = cfg.hidden;
+    e.barrier(); e.pipe(pso("embed")); e.buf(0, state, offsetof(State, tokens)); e.buf(1, model, off["embed"]); e.buf(2, dh); e.buf(3, ss2); e.arg(4, RowP{B, H, 1, cfg.mask_token, DH_SCALE}); e.groups(H / 128, B, 1, 32);
+    auto norm = [&](size_t w) { e.barrier(); e.pipe(pso("norm_rows")); e.buf(0, dh); e.buf(1, model, w); e.buf(2, dx); e.buf(3, ss2); e.arg(4, RowP{B, H, 0, 0, 1, DH_EPS}); e.tgm(0, 16); e.groups(B, 1, 1, 128); };
+    auto conv = [&](MTL::Buffer* in, size_t w, MTL::Buffer* out, uint32_t side) { e.barrier(); e.pipe(pso("conv")); e.buf(0, in); e.buf(1, dyn); e.buf(2, model, w); e.buf(3, out); e.arg(4, RowP{B, H, side, 0, DH_SCALE}); e.threads(H / 4, B, 32); };
+    for (uint32_t l = 0; l < cfg.draft_layers; l++) {
+        const auto& L = dl[l]; const size_t kvo = kv_layer_bytes * l;
+        norm(L.n1); e.barrier(); mm(e, L.aproj, B, 0, OUT_PLAIN, dx, dyn, nullptr, 0, nullptr, nullptr, 0); conv(dx, L.abase, dp, 0);
+        e.barrier(); mm(e, L.qkv, B, 0, OUT_QKV_RAW, dp, dy, nullptr, 0, nullptr, nullptr, 0);
+        e.barrier(); e.pipe(pso("qk_norm_rope")); e.buf(0, dy); e.buf(1, model, L.qn); e.buf(2, model, L.kn); e.buf(3, q); e.buf(4, dkv, kvo); e.buf(5, dkv, kvo + kv_layer_bytes / 2); e.buf(6, rope); e.buf(7, state); e.arg(8, RowP{B, 0, 0, cap, 1}); e.groups(64, B, 1, 32);
+        e.barrier(); attention(e, B, dkv, kvo, false, 0);
+        e.barrier(); mm(e, L.o, B, 0, OUT_PLAIN, o, dx, nullptr, 0, nullptr, nullptr, 0); conv(dx, L.abase, dh, 1);
+        norm(L.n2); e.barrier(); mm(e, L.mproj, B, 0, OUT_PLAIN, dx, dyn, nullptr, 0, nullptr, nullptr, 0); conv(dx, L.mbase, dp, 0);
+        e.barrier(); mm(e, L.gu, B, 0, OUT_SWIGLU, dp, z, nullptr, 0, nullptr, nullptr, 0);
+        e.barrier(); mm(e, L.down, B, 0, OUT_PLAIN, z, dx, nullptr, 0, nullptr, nullptr, 0); conv(dx, L.mbase, dh, 1);
+    }
+    head_topk(e, B, dh, off["d.norm"], DH_EPS, dx);
+    e.pipe(pso("sel_proj")); e.buf(0, dx); e.buf(1, model, off["d.hproj"]); e.buf(2, gate); e.threads(256, B, 32);
+    e.barrier(); e.pipe(pso("sel_walk")); e.buf(0, cands); e.buf(1, gate); e.buf(2, model, off["d.pred"]); e.buf(3, model, off["d.succ"]); e.buf(4, state); e.arg(5, s); e.groups(1, 1, 1, 32);
+}
+
 uint32_t Engine::prefill(std::span<const uint32_t> t, uint32_t pos, const SampleP& s, double* seconds) {
     check(!t.empty() && pos + t.size() + BLOCK < cap, "prompt does not fit in the context (--ctx)");
     auto* pool = NS::AutoreleasePool::alloc()->init(); auto* st = (State*)state->contents(); st->pos = pos; const double t0 = now(); const uint32_t H = cfg.hidden, slot = st->step % RING;
@@ -146,7 +180,7 @@ uint32_t Engine::prefill(std::span<const uint32_t> t, uint32_t pos, const Sample
         Enc e(queue); e.pipe(pso("embed")); e.buf(0, toks); e.buf(1, model, off["embed"]); e.buf(2, h); e.buf(3, ss); e.arg(4, RowP{rows, H, 0, 0, H_SCALE}); e.groups(H / 128, rows, 1, 32);
         target(e, rows, pos + (uint32_t)i + rows);
         if (last) { e.barrier(); e.pipe(pso("pick_row")); e.buf(0, h); e.buf(1, x); e.arg(2, RowP{1, H, n - 1, 0, 1}); e.threads(H / 4, 1, 32); }
-        e.barrier(); e.pipe(pso("advance")); e.buf(0, state); e.arg(1, RowP{0, 0, n, 0, 0}); e.threads(1, 1, 1);
+        draft_context(e, rows); e.barrier(); e.pipe(pso("advance")); e.buf(0, state); e.arg(1, RowP{0, 0, n, 0, 0}); e.threads(1, 1, 1);
         if (last) { head_topk(e, 1, x, off["norm"], H_EPS, dx); e.barrier(); e.pipe(pso("first_token")); e.buf(0, cands); e.buf(1, state); e.buf(2, ring); e.arg(3, s); e.groups(1, 1, 1, 32); }
         e.commit(); e.wait();
     }
@@ -161,9 +195,10 @@ GenStats Engine::generate(Mode mode, uint32_t max_new, const SampleP& s, const s
     while (run || !fly.empty()) {
         while (run && fly.size() < 3 && pos + BLOCK * (fly.size() + 2) < cap) {
             auto* pool = NS::AutoreleasePool::alloc()->init(); Enc e(queue);
+            if (mode == Mode::Spec) draft_block(e, s);
             e.barrier(); e.pipe(pso("embed")); e.buf(0, state, offsetof(State, tokens)); e.buf(1, model, off["embed"]); e.buf(2, h); e.buf(3, ss); e.arg(4, RowP{rows, H, 0, 0, H_SCALE}); e.groups(H / 128, rows, 1, 32);
-            target(e, rows, 0); head_topk(e, rows, h, off["norm"], H_EPS, x);
-            e.barrier(); e.pipe(pso("verify")); e.buf(0, cands); e.buf(1, state); e.buf(2, ring); e.arg(3, s); e.arg(4, RowP{0, 0, 1, 0, 0}); e.groups(1, 1, 1, 32);
+            target(e, rows, 0); head_topk(e, rows, h, off["norm"], H_EPS, x); if (mode == Mode::Spec) draft_context(e, rows);
+            e.barrier(); e.pipe(pso("verify")); e.buf(0, cands); e.buf(1, state); e.buf(2, ring); e.arg(3, s); e.arg(4, RowP{0, 0, mode == Mode::Spec ? (uint32_t)BLOCK : 1u, 0, 0}); e.groups(1, 1, 1, 32);
             e.cb->retain(); e.commit(); fly.push_back({e.cb, enc_step++}); pool->release();
         }
         if (fly.empty()) { g.full = true; break; }
@@ -186,8 +221,15 @@ std::vector<std::pair<std::string, double>> Engine::profile(uint32_t rows, uint3
     time("down", each([&](Enc& e, const Layer& L, uint32_t) { mm(e, L.down, rows, 0, OUT_RESID, z, h, nullptr, 0, ss, nullptr, 0); }));
     time("target total", [&](Enc& e) { e.pipe(pso("embed")); e.buf(0, toks); e.buf(1, model, off["embed"]); e.buf(2, h); e.buf(3, ss); e.arg(4, RowP{rows, H, 0, 0, H_SCALE}); e.groups(H / 128, rows, 1, 32); target(e, rows, pos + rows); });
     if (rows <= BLOCK) time("head+topk", [&](Enc& e) { head_topk(e, rows, h, off["norm"], H_EPS, x); });
+    time("draft context", [&](Enc& e) { draft_context(e, rows); });
+    if (rows == BLOCK) time("draft block", [&](Enc& e) { draft_block(e, SampleP{0, 1, 0, 0}); });
     time("256 empty barriers", [&](Enc& e) { for (int i = 0; i < 256; i++) { e.barrier(); e.pipe(pso("advance")); e.buf(0, state); e.arg(1, RowP{0, 0, 0, 0, 0}); e.threads(1, 1, 1); } });
     return out;
+}
+
+std::vector<float> Engine::probe_draft(uint32_t anchor, uint32_t layers, std::vector<uint32_t>& drafts) {
+    auto* st = (State*)state->contents(); st->tokens[0] = anchor; const uint32_t keep = cfg.draft_layers; cfg.draft_layers = layers; Enc e(queue); draft_block(e, SampleP{0, 1, 0, 0}); e.commit(); e.wait(); cfg.draft_layers = keep;
+    drafts.assign(st->tokens + 1, st->tokens + BLOCK); std::vector<float> r(BLOCK * cfg.hidden); for (size_t i = 0; i < r.size(); i++) r[i] = ((__fp16*)dh->contents())[i] / DH_SCALE; return r;
 }
 
 void Engine::trace(std::span<const uint32_t> t, uint32_t M, std::vector<float>* hidden, std::vector<float>* lg, std::vector<Cand>* cd) {

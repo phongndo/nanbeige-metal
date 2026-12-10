@@ -14,6 +14,10 @@ static bool consistency(Engine& e) {
         for (int r = 0; r < 3; r++) { std::vector<float> h, l; std::vector<Cand> cd; e.trace(in, M, &h, &l, &cd); same &= h == h0 && l == l0 && !memcmp(cd.data(), c0.data(), cd.size() * sizeof(Cand)); }
         report(("bitwise repeatable, " + std::to_string(M) + " rows per step").c_str(), same);
     }
+    auto gen = [&](Mode m, const SampleP& s, std::span<const uint32_t> p, uint32_t reuse, uint32_t n) { std::vector<uint32_t> o{e.prefill(p.subspan(reuse), reuse, s)}; e.generate(m, n, s, [&](auto v) { o.insert(o.end(), v.begin(), v.end()); return o.size() < n; }); o.resize(n); return o; };
+    for (size_t len : {1, 7, 31, 32, 33, 511, 512, 513, 1500}) for (float temp : {0.0f, 0.9f}) {   // speculation must not change the output
+        const SampleP s{temp, 0.95f, 20, 42}; auto p = all.first(len); char b[96]; snprintf(b, sizeof b, "speculative == sequential, prompt %zu, temp %.1f", len, temp); report(b, gen(Mode::Spec, s, p, 0, 160) == gen(Mode::Padded, s, p, 0, 160));
+    }
     return ok;
 }
 int main(int c, char** a) {
