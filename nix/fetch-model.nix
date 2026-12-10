@@ -1,15 +1,22 @@
-{ python3, writeShellApplication }:
+{
+  lib,
+  uv,
+  writeShellApplication,
+}:
 
 let
-  python = python3.withPackages (p: [
-    p.huggingface-hub
-    p.numpy
-    p.safetensors
-    p.torch
-  ]);
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../pyproject.toml
+      ../uv.lock
+      ../tools
+    ];
+  };
 in
+# uv installs the locked Python packages into a temporary environment, since the source is read-only here.
 writeShellApplication {
   name = "nanbeige-fetch-model";
-  text = ''exec ${python}/bin/python ${../tools}/fetch_model.py "$@"'';
-  passthru = { inherit python; };
+  runtimeInputs = [ uv ];
+  text = ''exec uv run --isolated --frozen --no-dev --project ${src} ${src}/tools/fetch_model.py "$@"'';
 }

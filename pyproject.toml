@@ -1,0 +1,26 @@
+# The engine itself has no Python in it. This covers fetching the model, the tests and the benchmarks.
+[project]
+name = "nanbeige-metal-tools"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["huggingface-hub", "numpy", "safetensors", "torch"] # for tools/fetch_model.py
+
+[dependency-groups]
+dev = ["jinja2", "protobuf", "ruff", "sentencepiece", "transformers==4.51.1", "ty"] # the version the model's code was written for
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["third_party"]
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "RUF", "SIM", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/tokenizer_test.py" = ["RUF001"] # unusual characters are the point
+
+[tool.ty.src]
+exclude = ["third_party"]

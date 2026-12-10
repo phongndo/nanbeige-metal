@@ -27,8 +27,8 @@
       devShells.${system}.default = pkgs.mkShell {
         inputsFrom = [ self.packages.${system}.default ];
         packages = [
-          self.packages.${system}.fetch-model.python
           pkgs.clang-tools
+          pkgs.uv # ruff and ty come from uv.lock
         ];
       };
 

@@ -20,7 +20,11 @@ build/tokcli: tests/tokcli.cpp build/chat.o build/tokenizer.o
 install: build/nanbeige
 	install -d $(DESTDIR)$(PREFIX)/bin
 	install -m755 build/nanbeige $(DESTDIR)$(PREFIX)/bin/
+lint:
+	uv run ruff check
+	uv run ruff format --check
+	uv run ty check
 clean:
 	rm -rf build
-.PHONY: all install clean
+.PHONY: all install lint clean
 .SECONDARY:

@@ -22,7 +22,7 @@ Without Nix, using the Command Line Tools (`xcode-select --install`) and [uv](ht
 
 ```sh
 make && sudo make install
-uv run tools/fetch_model.py
+uv run --no-dev tools/fetch_model.py
 ```
 
 The 14 GB of official checkpoints stay in `~/.cache/huggingface` and can be deleted afterwards.
@@ -123,15 +123,26 @@ No task benchmarks have been run.
 ```sh
 M=~/.cache/nanbeige/nanbeige4.3-3b.nbm
 make build/selftest && ./build/selftest $M                            # repeatability, speculative == sequential
-make && python3 tests/server_test.py build/nanbeige $M                # the server, with real generation
-make build/tokcli                                                     # the next two need transformers and jinja2
-python3 tests/tokenizer_test.py HF_MODEL_DIR $M build/tokcli
-python3 tests/chat_test.py HF_MODEL_DIR $M build/tokcli
+make && uv run tests/server_test.py build/nanbeige $M                 # the server, with real generation
+make build/tokcli                                                     # for the next two
+uv run tests/tokenizer_test.py HF_MODEL_DIR $M build/tokcli
+uv run tests/chat_test.py HF_MODEL_DIR $M build/tokcli
+make lint                                                             # ruff and ty on the Python scripts
 ./build/nanbeige profile                                              # GPU time per stage
-python3 bench/compare.py 3 --llama TARGET.gguf DRAFT.gguf --mlx PYTHON MODEL_DIR
+uv run bench/compare.py 3 --llama TARGET.gguf DRAFT.gguf --mlx PYTHON MODEL_DIR
 ```
 
-`selftest` also compares every layer with PyTorch if given the output directories of `tools/oracle.py`.
+The Python scripts are a [uv](https://docs.astral.sh/uv/) project: `uv run` installs the versions locked in `uv.lock`. `nix develop` provides
+uv and the compiler.
+
+`selftest` also compares every layer with PyTorch if given reference data for three texts named `short.txt` (at most 128 tokens),
+`code.txt` and `prose.txt`:
+
+```sh
+INT4=INT4_MODEL_DIR uv run tools/oracle.py HF_MODEL_DIR build/ref-int4 short.txt code.txt prose.txt
+uv run tools/oracle.py HF_MODEL_DIR build/ref-bf16 short.txt code.txt prose.txt
+./build/selftest $M build/ref-int4 build/ref-bf16
+```
 
 ## License
 

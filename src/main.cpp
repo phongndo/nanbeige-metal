@@ -32,7 +32,7 @@ static void usage() {
 static std::string default_model() {
     if (auto* e = getenv("NANBEIGE_MODEL")) return e; const std::string file = "nanbeige4.3-3b.nbm", home = getenv("HOME") ? getenv("HOME") : "";
     const std::string cache = home + "/.cache/nanbeige/" + file; if (const std::string local = "models/" + file; std::filesystem::exists(local)) return local; if (std::filesystem::exists(cache)) return cache;
-    throw std::runtime_error("no model found at " + cache + "\nGet it (14 GB download, 5 GB result) with one of:\n  nix run github:phongndo/nanbeige-metal#fetch-model\n  uv run tools/fetch_model.py      (in a checkout of the repository)");
+    throw std::runtime_error("no model found at " + cache + "\nGet it (14 GB download, 5 GB result) with one of:\n  nix run github:phongndo/nanbeige-metal#fetch-model\n  uv run --no-dev tools/fetch_model.py      (in a checkout of the repository)");
 }
 
 int main(int argc, char** argv) try {
