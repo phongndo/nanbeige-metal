@@ -4,13 +4,35 @@ A from-scratch inference engine for [Nanbeige4.3-3B](https://huggingface.co/Nanb
 C++20 and Metal through Apple's `metal-cpp`. It runs the official INT4 weights with the official DFlash2 draft model for
 speculative decoding. At run time it needs nothing beyond the system frameworks.
 
-```sh
-make                       # needs the Command Line Tools (xcode-select --install) and macOS 26 or newer
-tools/build_model.sh       # needs uv or nix; downloads 14 GB of official checkpoints, packs models/nanbeige4.3-3b.nbm (5.0 GB)
+It needs an Apple Silicon Mac with macOS 26 or newer. Xcode is not needed.
 
-./build/nanbeige                          # chat
-./build/nanbeige run "Explain KV caches"  # one answer; "-" reads the prompt from stdin
-./build/nanbeige --help                   # sampling, context size, --no-think, --no-spec, ...
+## Install
+
+With Nix:
+
+```sh
+nix run github:phongndo/nanbeige-metal#fetch-model   # once: downloads 14 GB, writes a 5 GB file to ~/.cache/nanbeige
+nix run github:phongndo/nanbeige-metal               # chat
+```
+
+In a flake, use `inputs.nanbeige-metal.url = "github:phongndo/nanbeige-metal"` and
+`inputs.nanbeige-metal.packages.aarch64-darwin.default`.
+
+Without Nix, using the Command Line Tools (`xcode-select --install`) and [uv](https://docs.astral.sh/uv/):
+
+```sh
+make && sudo make install
+uv run tools/fetch_model.py
+```
+
+The 14 GB of official checkpoints stay in `~/.cache/huggingface` and can be deleted afterwards.
+
+## Use
+
+```sh
+nanbeige                          # chat
+nanbeige run "Explain KV caches"  # one answer; "-" reads the prompt from stdin
+nanbeige --help                   # sampling, context size, --no-think, --no-spec, ...
 ```
 
 Memory: 5 GB of weights, plus about 200 KB per token of context (3.3 GB at the default `--ctx 16384`).
@@ -72,8 +94,8 @@ No task benchmarks have been run.
 ## Tests and tools
 
 ```sh
-make build/selftest && ./build/selftest models/nanbeige4.3-3b.nbm     # repeatability, speculative == sequential
-make build/tokcli && python tests/tokenizer_test.py HF_MODEL_DIR models/nanbeige4.3-3b.nbm build/tokcli
+make build/selftest && ./build/selftest ~/.cache/nanbeige/nanbeige4.3-3b.nbm     # repeatability, speculative == sequential
+make build/tokcli && python tests/tokenizer_test.py HF_MODEL_DIR ~/.cache/nanbeige/nanbeige4.3-3b.nbm build/tokcli
 ./build/nanbeige profile                                              # GPU time per stage
 python bench/compare.py 3 --llama TARGET.gguf DRAFT.gguf --mlx PYTHON MODEL_DIR
 ```

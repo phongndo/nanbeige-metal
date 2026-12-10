@@ -3,3 +3,6 @@ models/
 *.nbm
 .DS_Store
 __pycache__/
+result
+result-*
+.direnv/

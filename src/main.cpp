@@ -18,7 +18,7 @@ static void usage() {
          "  nanbeige run \"prompt\"         answer once (use - to read the prompt from stdin)\n"
          "  nanbeige bench                prefill/decode benchmark\n"
          "  nanbeige tokenize FILE        print token ids\n\n"
-         "  -m, --model PATH     .nbm file (default: models/nanbeige4.3-3b.nbm)\n"
+         "  -m, --model PATH     .nbm file (default: ~/.cache/nanbeige/nanbeige4.3-3b.nbm)\n"
          "  -n, --max-tokens N   stop after N tokens\n"
          "  --ctx N              context capacity (default 16384, about 200 KB/token)\n"
          "  --no-think           answer without a reasoning trace\n"
@@ -27,9 +27,10 @@ static void usage() {
          "  --no-spec            disable speculative decoding\n"
          "  --raw                run: use the prompt verbatim, without the chat template");
 }
-static std::string default_model(const char* argv0) {
-    if (auto* e = getenv("NANBEIGE_MODEL")) return e; const std::string n = "models/nanbeige4.3-3b.nbm"; if (std::filesystem::exists(n)) return n;
-    std::error_code ec; return std::filesystem::weakly_canonical(argv0, ec).parent_path().parent_path() / n;
+static std::string default_model() {
+    if (auto* e = getenv("NANBEIGE_MODEL")) return e; const std::string file = "nanbeige4.3-3b.nbm", home = getenv("HOME") ? getenv("HOME") : "";
+    const std::string cache = home + "/.cache/nanbeige/" + file; if (const std::string local = "models/" + file; std::filesystem::exists(local)) return local; if (std::filesystem::exists(cache)) return cache;
+    throw std::runtime_error("no model found at " + cache + "\nGet it (14 GB download, 5 GB result) with one of:\n  nix run github:phongndo/nanbeige-metal#fetch-model\n  uv run tools/fetch_model.py      (in a checkout of the repository)");
 }
 
 int main(int argc, char** argv) try {
@@ -41,7 +42,7 @@ int main(int argc, char** argv) try {
         else if (k == "--no-spec") a.spec = false; else if (k == "--padded") a.padded = true; else if (k == "--raw") a.raw = true; else if (k == "-q") a.quiet = true; else if (k == "-h" || k == "--help") { usage(); return 0; }
         else if (k.size() > 1 && k[0] == '-') { fprintf(stderr, "unknown option %s\n", k.c_str()); return 2; } else pos.push_back(k);
     }
-    if (!pos.empty()) a.cmd = pos[0]; if (a.model.empty()) a.model = default_model(argv[0]);
+    if (!pos.empty()) a.cmd = pos[0]; if (a.model.empty()) a.model = default_model();
     Tokenizer tok(a.model);
     if (a.cmd == "tokenize") { std::ifstream f(pos.at(1)); std::stringstream ss; ss << f.rdbuf(); for (uint32_t t : tok.encode(ss.str())) printf("%u\n", t); return 0; }
     if (a.cmd != "chat" && a.cmd != "run" && a.cmd != "bench" && a.cmd != "profile") { usage(); return 2; }
