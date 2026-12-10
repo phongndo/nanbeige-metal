@@ -133,7 +133,7 @@ uv run bench/compare.py 3 --llama TARGET.gguf DRAFT.gguf --mlx PYTHON MODEL_DIR
 ```
 
 The Python scripts are a [uv](https://docs.astral.sh/uv/) project: `uv run` installs the versions locked in `uv.lock`. `nix develop` provides
-uv and the compiler.
+uv and the compiler, and `direnv allow` loads them whenever you enter the directory.
 
 `selftest` also compares every layer with PyTorch if given reference data for three texts named `short.txt` (at most 128 tokens),
 `code.txt` and `prose.txt`:
