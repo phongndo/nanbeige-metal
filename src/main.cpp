@@ -1,5 +1,6 @@
 #include "engine.hpp"
 #include "tokenizer.hpp"
+#include "chat.hpp"
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -48,6 +49,7 @@ int main(int argc, char** argv) try {
     if (a.cmd != "chat" && a.cmd != "run" && a.cmd != "bench" && a.cmd != "profile") { usage(); return 2; }
     Engine eng(a.model, a.ctx); const uint32_t eos = eng.config().eos, eot = tok.id("<|endoftext|>"); const Mode mode = a.spec ? Mode::Spec : a.padded ? Mode::Padded : Mode::Plain;
     std::signal(SIGINT, [](int) { if (g_stop) _exit(130); g_stop = 1; });
+    ChatOptions co; co.think = a.think;
     std::vector<uint32_t> ctx;   // tokens whose KV entries are valid
     auto whole = [](const std::string& s) {   // length of s without a trailing incomplete UTF-8 character
         for (size_t k = 1; k <= 3 && k <= s.size(); k++) { const unsigned char c = s[s.size() - k]; if ((c & 0xC0) == 0x80) continue; return (c >= 0xF0 ? 4u : c >= 0xE0 ? 3u : c >= 0xC0 ? 2u : 1u) > k ? s.size() - k : s.size(); }
@@ -71,15 +73,15 @@ int main(int argc, char** argv) try {
                         {"chat", "Explain why the sky is blue to a curious twelve year old, then suggest a simple home experiment that demonstrates it."}};
         std::vector<uint32_t> fill; for (uint32_t i = 0; i < 4096; i++) fill.push_back(1000 + (i * 7919) % 150000);
         for (uint32_t n : {128u, 512u, 2048u}) { double t, best = 1e9; for (int i = 0; i < 4; i++) { eng.prefill(std::span(fill).first(n), 0, a.s, &t); best = std::min(best, t); } printf("prefill %5u tokens  %7.0f tok/s\n", n, n / best); }
-        ctx.clear(); if (!a.n) a.n = 512;
-        for (auto& p : ps) for (Mode m : {Mode::Plain, Mode::Spec}) { GenStats g; const std::string text = render_chat({{"user", p.text}}, false); auto ids = tok.encode(text); uint32_t first = eng.prefill(ids, 0, a.s); (void)first;
+        ctx.clear(); if (!a.n) a.n = 512; co.think = false;
+        for (auto& p : ps) for (Mode m : {Mode::Plain, Mode::Spec}) { GenStats g; const std::string text = render_chat({{"user", p.text}}, co); auto ids = tok.encode(text); uint32_t first = eng.prefill(ids, 0, a.s); (void)first;
             g = eng.generate(m, a.n, a.s, [&](auto) { return true; }); printf("%-5s %-12s %6.1f tok/s   %.2f tokens/step   %.2f ms/step (gpu %.2f)\n", p.name, m == Mode::Spec ? "speculative" : "plain", g.tokens / g.seconds, (double)g.tokens / g.steps, 1e3 * g.seconds / g.steps, 1e3 * g.gpu_seconds / g.steps); }
         return 0;
     }
     if (a.cmd == "run") {
         std::string p = pos.size() > 1 ? pos[1] : "-"; if (p == "-") { std::stringstream ss; ss << std::cin.rdbuf(); p = ss.str(); }
         std::vector<Message> m; if (!a.system.empty()) m.push_back({"system", a.system}); m.push_back({"user", p}); GenStats g; double t = 0; size_t np = 0;
-        answer(a.raw ? p : render_chat(m, a.think), true, &g, &t, &np); puts(""); full(g);
+        answer(a.raw ? p : render_chat(m, co), true, &g, &t, &np); puts(""); full(g);
         if (!a.quiet) fprintf(stderr, "\n[%zu prompt tokens at %.0f tok/s, %u tokens at %.1f tok/s, %.2f tokens/step]\n", np, np / t, g.tokens, g.tokens / std::max(g.seconds, 1e-9), (double)g.tokens / std::max(1u, g.steps)); return 0;
     }
     std::vector<Message> m; if (!a.system.empty()) m.push_back({"system", a.system}); const bool tty = isatty(0);
@@ -88,7 +90,7 @@ int main(int argc, char** argv) try {
         if (tty) { printf("\n\033[1m> \033[0m"); fflush(stdout); } if (!std::getline(std::cin, line)) break; if (line.empty()) continue;
         if (line == "/reset") { m.clear(); if (!a.system.empty()) m.push_back({"system", a.system}); ctx.clear(); continue; }
         m.push_back({"user", line}); GenStats g; double t = 0; size_t np = 0; g_stop = 0; std::string out;
-        try { out = answer(render_chat(m, a.think), true, &g, &t, &np); } catch (const std::exception& e) { fprintf(stderr, "error: %s. Use /reset to clear the conversation.\n", e.what()); m.pop_back(); continue; }
+        try { out = answer(render_chat(m, co), true, &g, &t, &np); } catch (const std::exception& e) { fprintf(stderr, "error: %s. Use /reset to clear the conversation.\n", e.what()); m.pop_back(); continue; }
         m.push_back({"assistant", a.think ? "<think>\n" + out : out}); full(g);
         fprintf(stderr, "\n\033[2m[%zu prompt tokens at %.0f tok/s, %u tokens at %.1f tok/s, %.2f tokens/step]\033[0m\n", np, np / t, g.tokens, g.tokens / std::max(g.seconds, 1e-9), (double)g.tokens / std::max(1u, g.steps));
     }

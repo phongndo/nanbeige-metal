@@ -58,16 +58,3 @@ std::string Tokenizer::decode(uint32_t id) const {
     if (w.size() == 6 && w.compare(0, 3, "<0x") == 0 && w[5] == '>') return std::string(1, (char)std::stoi(w.substr(3, 2), nullptr, 16));
     std::string r; for (size_t i = 0; i < w.size();) if (w.compare(i, 3, SP) == 0) { r += ' '; i += 3; } else r += w[i++]; return r;
 }
-
-static std::string trim(const std::string& s) { const char* ws = " \t\r\n\f\v"; const size_t a = s.find_first_not_of(ws); return a == std::string::npos ? "" : s.substr(a, s.find_last_not_of(ws) - a + 1); }
-std::string render_chat(const std::vector<Message>& msgs, bool think) {
-    std::string r; size_t i = 0;
-    if (!msgs.empty() && msgs[0].role == "system") { r = "<|im_start|>system\n" + msgs[0].content + "<|im_end|>\n"; i = 1; }
-    else r = "<|im_start|>system\n你是南北阁，一款由BOSS直聘自主研发并训练的专业大语言模型。<|im_end|>\n";
-    for (; i < msgs.size(); i++) {
-        std::string c = msgs[i].content;
-        if (msgs[i].role == "assistant") { if (const size_t e = c.rfind("</think>"); e != std::string::npos) c = c.substr(e + 8); c = "<think>\n\n</think>\n\n" + trim(c); }
-        r += "<|im_start|>" + msgs[i].role + "\n" + c + "<|im_end|>\n";
-    }
-    return r + "<|im_start|>assistant\n" + (think ? "<think>\n" : "<think>\n\n</think>\n\n");
-}

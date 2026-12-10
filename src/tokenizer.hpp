@@ -17,7 +17,3 @@ private:
     std::vector<std::string> words_; std::unordered_map<std::string_view, uint32_t> vocab_; std::unordered_map<std::string, uint32_t> added_;
     std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> merges_; uint32_t byte_[256];
 };
-
-struct Message { std::string role, content; };
-// Renders the model's chat template (no-tools path). Reasoning in earlier assistant turns is dropped, as the model card advises for chat.
-std::string render_chat(const std::vector<Message>& msgs, bool think);
