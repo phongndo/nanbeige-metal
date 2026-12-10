@@ -11,7 +11,7 @@ build/shaders.metal: $(SHADERS)
 	cat $^ | grep -vE '^#(include "|pragma once)' > $@
 build/%.o: src/%.cpp $(wildcard src/*.hpp) src/shaders/types.h build/shaders.metal
 	$(CXX) $(CXXFLAGS) -c $< -o $@
-build/nanbeige: build/main.o build/chat.o build/engine.o build/tokenizer.o
+build/nanbeige: build/main.o build/server.o build/chat.o build/engine.o build/tokenizer.o
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
 build/selftest: tests/selftest.cpp build/engine.o
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)

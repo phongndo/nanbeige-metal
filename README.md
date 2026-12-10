@@ -32,10 +32,37 @@ The 14 GB of official checkpoints stay in `~/.cache/huggingface` and can be dele
 ```sh
 nanbeige                          # chat
 nanbeige run "Explain KV caches"  # one answer; "-" reads the prompt from stdin
+nanbeige serve                    # OpenAI-compatible server on http://127.0.0.1:8088/v1
 nanbeige --help                   # sampling, context size, --no-think, --no-spec, ...
 ```
 
-Memory: 5 GB of weights, plus about 200 KB per token of context (3.3 GB at the default `--ctx 16384`).
+Memory: 5 GB of weights, plus about 200 KB per token of context (3.3 GB at the default `--ctx 16384`, 6.5 GB at the server's 32768).
+
+### Server
+
+`nanbeige serve` implements `/v1/chat/completions` with streaming, tool calls and separate `reasoning_content`, and `/v1/models`.
+It answers one request at a time and reuses the context shared with the previous request. `reasoning_effort: "none"` turns reasoning
+off. It listens only on this machine unless you pass `--host`; set `NANBEIGE_API_KEY` to require a key. Penalties, logprobs, images
+and `n > 1` are not supported and are ignored.
+
+For the [Pi](https://pi.dev) coding agent, add this provider to `~/.pi/agent/models.json`:
+
+```json
+"nanbeige": {
+  "baseUrl": "http://127.0.0.1:8088/v1",
+  "api": "openai-completions",
+  "apiKey": "none",
+  "models": [{
+    "id": "nanbeige4.3-3b",
+    "name": "Nanbeige4.3-3B (Metal)",
+    "contextWindow": 32768,
+    "maxTokens": 8192,
+    "reasoning": true,
+    "thinkingLevelMap": { "off": "none" },
+    "compat": { "supportsReasoningEffort": true, "supportsDeveloperRole": false, "maxTokensField": "max_tokens" }
+  }]
+}
+```
 
 ## Speed
 
@@ -88,16 +115,20 @@ No task benchmarks have been run.
 - Only the 3B model's shape is supported, and one sequence at a time.
 - Tuned and tested on one machine, an M4 Max (40 GPU cores).
 - `--no-spec` uses different kernels, so its rounding differs and long greedy outputs can diverge from the default mode.
-- `--top-k` is capped at 32. The chat template covers plain conversations, not tool calls.
-- Reasoning from earlier turns is dropped from the context, as the model card recommends for chat.
+- `--top-k` is capped at 32.
+- Reasoning from earlier turns is dropped from the context in chat and kept when the request has tools, as the model card recommends.
 
 ## Tests and tools
 
 ```sh
-make build/selftest && ./build/selftest ~/.cache/nanbeige/nanbeige4.3-3b.nbm     # repeatability, speculative == sequential
-make build/tokcli && python tests/tokenizer_test.py HF_MODEL_DIR ~/.cache/nanbeige/nanbeige4.3-3b.nbm build/tokcli
+M=~/.cache/nanbeige/nanbeige4.3-3b.nbm
+make build/selftest && ./build/selftest $M                            # repeatability, speculative == sequential
+make && python3 tests/server_test.py build/nanbeige $M                # the server, with real generation
+make build/tokcli                                                     # the next two need transformers and jinja2
+python3 tests/tokenizer_test.py HF_MODEL_DIR $M build/tokcli
+python3 tests/chat_test.py HF_MODEL_DIR $M build/tokcli
 ./build/nanbeige profile                                              # GPU time per stage
-python bench/compare.py 3 --llama TARGET.gguf DRAFT.gguf --mlx PYTHON MODEL_DIR
+python3 bench/compare.py 3 --llama TARGET.gguf DRAFT.gguf --mlx PYTHON MODEL_DIR
 ```
 
 `selftest` also compares every layer with PyTorch if given the output directories of `tools/oracle.py`.
