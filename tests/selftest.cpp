@@ -35,7 +35,7 @@ int main(int c, char** a) {
         }
     }
     for (const char* t : {"code", "prose"}) {   // distribution distance on longer texts
-        auto ids = load<uint32_t>(o4 + "/" + t + "/ids.i32"); auto r4 = load<__fp16>(o4 + "/" + t + "/logits.f16"), r16 = load<__fp16>(o16 + "/" + t + "/logits.f16"); const size_t T = ids.size();
+        auto ids = load<uint32_t>(o4 + "/" + t + "/ids.i32"); auto r4 = load<__fp16>(o4 + "/" + t + "/logits.f16"), r16 = load<__fp16>(o16 + "/" + t + "/logits.f16");
         for (uint32_t M : {512u, 8u, 1u}) {
             if (M == 1) { ids.resize(256); } const size_t n = ids.size(); std::vector<float> lg; std::vector<Cand> cd; e.trace(ids, M, nullptr, &lg, &cd);
             auto kl = [&](const std::vector<__fp16>& r, int& top, int& topc) { double s = 0; top = topc = 0; for (size_t i = 0; i < n; i++) { const __fp16* p = &r[i * V]; const float* q = &lg[i * V]; double mp = -1e9, mq = -1e9; size_t bp = 0, bq = 0; for (uint32_t v = 0; v < V; v++) { if (p[v] > mp) mp = p[v], bp = v; if (q[v] > mq) mq = q[v], bq = v; }

@@ -5,7 +5,7 @@ C++20 and Metal through Apple's `metal-cpp`. It runs the official INT4 weights w
 speculative decoding. At run time it needs nothing beyond the system frameworks.
 
 ```sh
-make                       # needs Xcode and its Metal toolchain (xcodebuild -downloadComponent MetalToolchain)
+make                       # needs the Command Line Tools (xcode-select --install) and macOS 26 or newer
 tools/build_model.sh       # needs uv or nix; downloads 14 GB of official checkpoints, packs models/nanbeige4.3-3b.nbm (5.0 GB)
 
 ./build/nanbeige                          # chat
@@ -57,6 +57,7 @@ No task benchmarks have been run.
   ahead and only reads finished tokens.
 - **Speculation.** The drafter proposes 7 tokens per step. Sampling noise is a function of (seed, position, token) and is shared by
   the drafter and the model, so the output is exactly what the model would have sampled without drafting. `tests/selftest` checks this.
+- **Shaders** are embedded as source and compiled by macOS at startup, which takes 0.4 s the first time and is cached after that.
 - **Compiler trap.** Loops over small arrays of matrices need an explicit `UNROLL` (`src/shaders/common.h`). Without it the
   compiler keeps them in stack memory, and throughput fell from about 13 to 2 TFLOPS in the attention kernel.
 

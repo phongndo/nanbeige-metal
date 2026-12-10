@@ -14,8 +14,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-__asm__(".section __DATA,__metallib\n.globl _nb_metallib\n.p2align 4\n_nb_metallib:\n.incbin \"build/nanbeige.metallib\"\n.globl _nb_metallib_end\n_nb_metallib_end:\n.text\n");
-extern "C" const char nb_metallib[], nb_metallib_end[];
+// The shaders ship as source and are compiled by the system at startup (0.4 s the first time, then cached by macOS), so building
+// needs neither Xcode nor its Metal toolchain.
+__asm__(".section __TEXT,__const\n.globl _nb_shaders\n_nb_shaders:\n.incbin \"build/shaders.metal\"\n.byte 0\n.text\n");
+extern "C" const char nb_shaders[];
 
 enum { OUT_PLAIN, OUT_QKV, OUT_QKV_RAW, OUT_SWIGLU, OUT_RESID, OUT_HEAD };
 static constexpr uint32_t MAX_ROWS = 512, NSPLIT = 10, VSPLIT = 5;
@@ -53,7 +55,8 @@ MTL::ComputePipelineState* Engine::pso(const std::string& name, int in, int out,
 Engine::Engine(const std::string& path, uint32_t ctx) {
     auto* pool = NS::AutoreleasePool::alloc()->init(); NS::Error* err = nullptr;
     dev = MTL::CreateSystemDefaultDevice(); check(dev, "no Metal device"); queue = dev->newCommandQueue();
-    auto* data = dispatch_data_create(nb_metallib, nb_metallib_end - nb_metallib, nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT); lib = dev->newLibrary(data, &err); check(lib, "metallib load failed");
+    auto* co = MTL::CompileOptions::alloc()->init(); co->setLanguageVersion(MTL::LanguageVersion4_0); lib = dev->newLibrary(NS::String::string(nb_shaders, NS::UTF8StringEncoding), co, &err); co->release();
+    check(lib, std::string("cannot compile the shaders (macOS 26 or newer is required): ") + (err ? err->localizedDescription()->utf8String() : ""));
     auto* rd = MTL::ResidencySetDescriptor::alloc()->init(); rset = dev->newResidencySet(rd, &err); rd->release(); check(rset, "residency set");
 
     int fd = open(path.c_str(), O_RDONLY); check(fd >= 0, "cannot open " + path); struct stat sb; fstat(fd, &sb);
