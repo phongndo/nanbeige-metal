@@ -1,4 +1,4 @@
-# nanbeige
+# nanbeige-metal
 
 A from-scratch inference engine for [Nanbeige4.3-3B](https://huggingface.co/Nanbeige/Nanbeige4.3-3B) on Apple Silicon, written in
 C++20 and Metal through Apple's `metal-cpp`. It runs the official INT4 weights with the official DFlash2 draft model for
